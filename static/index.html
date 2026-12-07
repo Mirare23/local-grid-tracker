@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Grid Tracker</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""
+  onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>window.L || document.write('<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""><\/script>')</script>
+<style>
+  :root{--bg:#0f172a;--panel:#111827;--line:#1f2937;--text:#e5e7eb;--muted:#94a3b8;--accent:#3b82f6;
+        --g:#16a34a;--y:#f59e0b;--o:#ea580c;--r:#dc2626;--n:#64748b}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;-webkit-text-size-adjust:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
+  .app{display:grid;grid-template-columns:320px 1fr;height:100vh;height:100dvh}
+  aside.form{background:var(--panel);border-right:1px solid var(--line);padding:18px;overflow:auto}
+  h1{font-size:17px;margin:0 0 2px} .tag{color:var(--muted);font-size:12px;margin-bottom:16px}
+  label{display:block;font-size:12px;color:var(--muted);margin:12px 0 4px}
+  input,select,button{font:inherit;font-size:14px}
+  input,select{width:100%;padding:8px 10px;border-radius:7px;border:1px solid #334155;background:#0b1220;color:var(--text)}
+  input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .row3{display:grid;grid-template-columns:1.2fr 1fr;gap:8px}
+  button{cursor:pointer;border:0;border-radius:7px;padding:9px 12px;background:#1e293b;color:var(--text)}
+  button:hover{background:#273449} button:disabled{opacity:.5;cursor:default}
+  button.primary{background:var(--accent);color:#fff;width:100%;margin-top:16px;font-weight:600;padding:11px}
+  button.primary:hover{background:#2563eb}
+  .hint{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.4}
+  .status{font-size:12px;margin-top:10px;padding:8px 10px;border-radius:7px;background:#0b1220;border:1px solid var(--line);color:var(--muted)}
+  .status.ok b{color:#4ade80} .status.bad b{color:#f87171}
+  hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+  main{display:flex;flex-direction:column;min-width:0;position:relative}
+  .kpis{display:flex;gap:10px;padding:12px 14px;background:var(--panel);border-bottom:1px solid var(--line);align-items:stretch;flex-wrap:wrap}
+  .kpi{background:#0b1220;border:1px solid var(--line);border-radius:9px;padding:8px 14px;min-width:110px}
+  .kpi span{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+  .kpi b{font-size:22px;font-variant-numeric:tabular-nums}
+  .kpi small{color:var(--muted);font-size:11px}
+  .spacer{flex:1}
+  .actions{display:flex;gap:8px;align-items:center}
+  .scaninfo{font-size:12px;color:var(--muted);padding:6px 14px;background:#0b1220;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #map{flex:1;min-height:360px;width:100%;background:#e5e7eb}
+  .legend{position:absolute;left:12px;bottom:22px;z-index:500;background:rgba(17,24,39,.92);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px}
+  .legend div{margin:3px 0} .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+  .pin{width:32px;height:32px;border-radius:50%;color:#fff;font:700 12px/28px -apple-system,sans-serif;text-align:center;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.5);transition:transform .15s}
+  .pin:hover{transform:scale(1.15)} .pin.sel{outline:3px solid #60a5fa;outline-offset:2px}
+  .pin.preview{background:rgba(148,163,184,.35);border:2px dashed #475569;box-shadow:none;color:#334155}
+  .pin.running{animation:pulse 1s infinite alternate}
+  @keyframes pulse{from{opacity:.45}to{opacity:1}}
+  .side{position:absolute;top:0;right:0;bottom:0;width:380px;background:var(--panel);border-left:1px solid var(--line);z-index:600;transform:translateX(100%);transition:transform .2s;display:flex;flex-direction:column}
+  .side.open{transform:none}
+  .side header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;gap:10px}
+  .side header h2{font-size:15px;margin:0} .side header .x{margin-left:auto;padding:4px 10px}
+  .side .body{overflow:auto;padding:8px 12px 16px}
+  .res{display:grid;grid-template-columns:30px 1fr;gap:8px;padding:9px 6px;border-bottom:1px solid var(--line);font-size:13px}
+  .res .n{font-weight:700;color:var(--muted);text-align:right}
+  .res.me{background:rgba(59,130,246,.14);border-radius:6px}
+  .res .t{font-weight:600} .res .m{color:var(--muted);font-size:12px;margin-top:2px}
+  .res a{color:#93c5fd;text-decoration:none;font-size:12px}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700;color:#fff}
+  .err{color:#fca5a5;font-size:13px;padding:10px}
+  .search{display:flex;gap:6px} .search input{flex:1}
+  /* Phones: stack (map first, then the form) with an explicit map height. The desktop grid
+     gave the map 70 px of width on a 390 px iPhone screen. */
+  @media (max-width:820px){
+    .app{display:flex;flex-direction:column;height:auto}
+    main{order:-1;display:block}
+    aside.form{border-right:0;border-top:1px solid var(--line);overflow:visible}
+    #map{height:420px;min-height:360px;flex:none}
+    .kpis{padding:10px;gap:6px}
+    .kpi{flex:1 1 30%;min-width:0;padding:6px 10px} .kpi b{font-size:18px} .kpi small{display:none}
+    .spacer{display:none} .actions{width:100%} .actions button{flex:1}
+    .side{position:fixed;top:auto;left:0;width:100%;height:70vh;height:70dvh;border-left:0;border-top:1px solid var(--line);transform:translateY(100%)}
+    .side.open{transform:none}
+    input,select{font-size:16px}   /* below 16px iOS Safari zooms the page on focus */
+  }
+  .opt{color:#64748b;font-weight:400}
+  .hint.ok{color:#4ade80} .hint.bad{color:#f87171} .hint.warn{color:#fbbf24}
+  .linkbtn{background:none;padding:0;color:#93c5fd;font-size:11px;text-decoration:underline}
+  .linkbtn:hover{background:none;color:#bfdbfe}
+  .bizpin{width:24px;height:24px;border-radius:50%;background:#7c3aed;color:#fff;border:2px solid #fff;font:700 13px/20px sans-serif;text-align:center;box-shadow:0 1px 5px rgba(0,0,0,.5)}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="form">
+    <h1>📍 Local Grid Tracker</h1>
+    <div class="tag">Geo-grid rank tracking · direct Google Maps (no browser)</div>
+
+    <form id="f" autocomplete="off">
+      <label for="bizlink">Business Google Maps share link <span class="opt">(optional)</span></label>
+      <div class="search"><input id="bizlink" placeholder="https://maps.app.goo.gl/…"><button type="button" id="bizres">Resolve</button></div>
+      <div class="hint" id="bizinfo">Paste a share link to fill the name and center automatically.</div>
+
+      <label for="business">Target business name (or Place ID / CID)</label>
+      <input id="business" required placeholder="e.g. Joe's Pizza">
+
+      <label for="keyword">Search keyword</label>
+      <input id="keyword" required placeholder="e.g. pizza delivery">
+
+      <label for="ctrlink">Center location link <span class="opt">(optional, scan from elsewhere)</span></label>
+      <div class="search"><input id="ctrlink" placeholder="Google Maps link for a different center"><button type="button" id="ctrres">Set</button></div>
+      <div class="hint" id="ctrinfo"></div>
+
+      <label for="place">Find center (OpenStreetMap search)</label>
+      <div class="search"><input id="place" placeholder="Address or city"><button type="button" id="geo">Go</button></div>
+
+      <div class="row">
+        <div><label for="lat">Center latitude</label><input id="lat" type="number" step="any" required value="40.7580"></div>
+        <div><label for="lng">Center longitude</label><input id="lng" type="number" step="any" required value="-73.9855"></div>
+      </div>
+      <div class="hint">Tip: click the map or drag the blue marker to set the center.
+        <button type="button" class="linkbtn" id="usebiz" style="display:none">Center on business</button></div>
+
+      <div class="row">
+        <div><label for="size">Grid size</label>
+          <select id="size"><option>3</option><option selected>5</option><option>7</option><option>9</option><option>11</option><option>13</option></select></div>
+        <div><label for="zoom">Map zoom (z)</label>
+          <select id="zoom"><option>12</option><option>13</option><option>14</option><option selected>15</option><option>16</option></select></div>
+      </div>
+
+      <div class="row3">
+        <div><label for="dmode">Distance type</label>
+          <select id="dmode"><option value="spacing">Spacing between pins</option><option value="radius">Radius (center → edge)</option></select></div>
+        <div><label for="dist">Km</label><input id="dist" type="number" step="0.1" min="0.1" value="1"></div>
+      </div>
+      <div class="hint" id="gridinfo"></div>
+
+      <div class="row">
+        <div><label for="gl">Country (gl)</label><input id="gl" maxlength="2" value="id"></div>
+        <div><label for="hl">Language (hl)</label><input id="hl" maxlength="5" value="en"></div>
+      </div>
+      <div class="status" id="health">Loading config…</div>
+
+      <button class="primary" id="run" type="submit">Run grid scan</button>
+      <div class="hint" id="eta"></div>
+    </form>
+
+    <hr>
+    <label for="history">Saved scans</label>
+    <select id="history"><option value="">—</option></select>
+  </aside>
+
+  <main>
+    <div class="kpis">
+      <div class="kpi"><span>ARP</span><b id="k-arp">–</b><br><small>avg rank where found</small></div>
+      <div class="kpi"><span>ATRP</span><b id="k-atrp">–</b><br><small>avg rank, 20+ = 21</small></div>
+      <div class="kpi"><span>SoLV</span><b id="k-solv">–</b><br><small>pins in top 3</small></div>
+      <div class="kpi"><span>Top 10</span><b id="k-top10">–</b><br><small>pins in top 10</small></div>
+      <div class="kpi"><span>Progress</span><b id="k-prog">–</b><br><small id="k-progsub">pins scanned</small></div>
+      <div class="spacer"></div>
+      <div class="actions">
+        <button id="cancel" style="display:none">Stop scan</button>
+        <button id="csv" disabled>Export CSV</button>
+        <button id="html" disabled>HTML report</button>
+      </div>
+    </div>
+    <div class="scaninfo" id="scaninfo">No scan loaded — configure a grid and press <b>Run grid scan</b>.</div>
+    <div id="map"></div>
+    <div class="legend">
+      <div><i class="dot" style="background:var(--g)"></i>1–3</div>
+      <div><i class="dot" style="background:var(--y)"></i>4–10</div>
+      <div><i class="dot" style="background:var(--o)"></i>11–20</div>
+      <div><i class="dot" style="background:var(--r)"></i>20+ (not found)</div>
+      <div><i class="dot" style="background:var(--n)"></i>pending / error</div>
+    </div>
+    <section class="side" id="side">
+      <header><div><h2 id="s-title">Pin</h2><div class="hint" id="s-sub"></div></div><button class="x" id="s-close">✕</button></header>
+      <div class="body" id="s-body"></div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const COLORS = {top3:"#16a34a", top10:"#f59e0b", top20:"#ea580c", out:"#dc2626", none:"#64748b"};
+function bucket(p){
+  if (p.status !== "done") return "none";
+  if (p.rank == null) return "out";
+  return p.rank <= 3 ? "top3" : p.rank <= 10 ? "top10" : "top20";
+}
+function label(p){
+  if (p.status === "done") return p.rank == null ? "20+" : p.rank;
+  return {running:"…", error:"!", cancelled:"×"}[p.status] || "";
+}
+async function api(path, opts={}){
+  const r = await fetch(path, {headers:{"Content-Type":"application/json"}, ...opts});
+  if (!r.ok){ let m = r.statusText; try { const j = await r.json(); m = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch(e){} throw new Error(m); }
+  return r.json();
+}
+
+// ---------------------------------------------------------------- map
+// Basemap. tile.openstreetmap.org answers "403 Access blocked" when no valid Referer is
+// sent (e.g. reports opened from file://), and CARTO's keyless basemaps (Voyager/Positron)
+// now return an "API KEY REQUIRED" placeholder for every tile. Both providers below serve
+// keyless tiles with or without a Referer. The first entry is the default; if it never
+// loads a tile, the map switches once to FALLBACK. Tile errors are only logged: pins,
+// popups and tables don't depend on the basemap.
+const BASEMAPS = {
+  "Streets (Esri)": ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+    {maxNativeZoom: 18, attribution: 'Tiles &copy; Esri &mdash; Source: Esri, HERE, Garmin, USGS, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, and the GIS User Community'}],
+  "Light gray (Esri)": ["https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    {maxNativeZoom: 16, attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}],
+  "OSM Humanitarian": ["https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png",
+    {maxNativeZoom: 19, subdomains: "abc", attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, style &copy; <a href="https://www.hotosm.org/">HOT</a>, hosted by <a href="https://openstreetmap.fr/">OSM France</a>'}],
+};
+const FALLBACK = "OSM Humanitarian";
+
+function addBasemap(map){
+  const layers = {};
+  for (const [name, [url, opts]] of Object.entries(BASEMAPS))
+    layers[name] = L.tileLayer(url, {maxZoom: 20, referrerPolicy: "strict-origin-when-cross-origin", ...opts});
+  const primary = Object.keys(layers)[0];
+  let fellBack = false;
+  Object.entries(layers).forEach(([name, layer]) => {
+    let loads = 0, errors = 0;
+    layer.on("tileload", () => { loads++; });
+    layer.on("tileerror", e => {
+      errors++;
+      const c = e.coords ? `z${e.coords.z}/${e.coords.x}/${e.coords.y}` : "";
+      if (errors <= 3) console.warn(`[basemap] ${name} tile failed ${c}`, e.tile && e.tile.src);
+      else if (errors === 4) console.warn(`[basemap] ${name}: further tile errors suppressed`);
+      // Default layer never loaded a single tile (blocked / offline): switch once.
+      if (!fellBack && name === primary && loads === 0 && errors >= 6 && map.hasLayer(layer)) {
+        fellBack = true;
+        map.removeLayer(layer);
+        layers[FALLBACK].addTo(map);
+        console.warn(`[basemap] ${primary} unavailable, switched to ${FALLBACK}`);
+      }
+    });
+  });
+  layers[primary].addTo(map);
+  L.control.layers(layers, null, {position: "topleft"}).addTo(map);
+  return layers;
+}
+// iOS Safari can lay the page out after Leaflet measured #map, leaving a 0-height or
+// unscaled map. Re-measure now, on window load, after 300 ms, on rotation and when the
+// page comes back from the back/forward cache. `refit` re-frames the pins if the size
+// changed (the first fitBounds was computed for the wrong size).
+function keepMapSized(map, refit){
+  const fix = () => {
+    const before = map.getSize();
+    map.invalidateSize({pan: false});
+    if (refit && !before.equals(map.getSize())) refit();
+  };
+  fix();
+  window.addEventListener("load", fix, {once: true});
+  setTimeout(fix, 300);
+  window.addEventListener("orientationchange", () => setTimeout(fix, 300));
+  window.addEventListener("pageshow", e => { if (e.persisted) fix(); });
+}
+function mapUnavailable(el, why){
+  el.innerHTML = `<div style="padding:24px;text-align:center;color:#64748b;font:14px -apple-system,sans-serif">Map couldn't load (${why}). The tables below have every rank.</div>`;
+  console.warn("[map]", why);
+}
+if (!window.L) mapUnavailable($("map"), "Leaflet didn't load: offline or CDN blocked");
+const map = L.map("map", {zoomControl:true}).setView([40.758, -73.9855], 13);
+addBasemap(map);
+keepMapSized(map, () => {
+  const pts = pinLayer.getLayers().map(m => m.getLatLng());
+  if (pts.length) map.fitBounds(pts, {padding:[60,60], maxZoom:15});
+});
+const pinLayer = L.layerGroup().addTo(map);
+const bizLayer = L.layerGroup().addTo(map);
+const center = L.marker([40.758, -73.9855], {draggable:true, title:"Grid center"}).addTo(map);
+center.on("dragend", () => { const ll = center.getLatLng(); setCenter(ll.lat, ll.lng, false); manualCenter(); });
+map.on("click", e => { if (!scan || scan.status !== "running") { setCenter(e.latlng.lat, e.latlng.lng, false); manualCenter(); } });
+
+function setCenter(lat, lng, pan=true){
+  $("lat").value = (+lat).toFixed(6); $("lng").value = (+lng).toFixed(6);
+  center.setLatLng([lat, lng]); if (pan) map.setView([lat, lng], 13);
+  clearScanView(); preview();
+}
+
+let scan = null, pollTimer = null, selected = null, markers = {};
+
+// ---------------------------------------------------------------- Google Maps links
+// Both inputs call POST /api/resolve-link (app.scraper.resolve_gmaps_link, the same
+// resolver the Telegram bot uses). Results only pre-fill the form: name and lat/lng stay
+// editable, and the typed values are what the scan uses.
+let bizPlace = null, bizUrl = "", ctrPlace = null, ctrUrl = "";
+
+function drawBizMarker(place){
+  bizLayer.clearLayers();
+  if (!place || place.lat == null) return;
+  L.marker([place.lat, place.lng], {zIndexOffset:-500, title: place.name || "Business",
+    icon: L.divIcon({className:"", html:'<div class="bizpin">★</div>', iconSize:[24,24], iconAnchor:[12,12]})})
+   .bindTooltip(`${esc(place.name || "Business")}${place.address ? "<br>" + esc(place.address) : ""}`).addTo(bizLayer);
+}
+function setInfo(id, cls, html){ $(id).className = "hint" + (cls ? " " + cls : ""); $(id).innerHTML = html; }
+function placeLine(p){
+  return `${esc(p.name || "(no name)")} · ${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}`;
+}
+const resolveLink = url => api("/api/resolve-link", {method:"POST", body:JSON.stringify({url})});
+// Share sheets paste "Place name\nhttps://maps.app.goo.gl/…": keep only the link in the box.
+function tidyLink(id){
+  const raw = $(id).value.trim(), m = raw.match(/https?:\/\/[^\s"'<>]+/);
+  if (m && m[0] !== raw) $(id).value = m[0];
+  return $(id).value.trim();
+}
+
+async function resolveBiz(force=false){
+  const url = tidyLink("bizlink");
+  if (!url){ bizPlace = null; bizUrl = ""; drawBizMarker(null); $("usebiz").style.display = "none";
+             setInfo("bizinfo", "", "Paste a share link to fill the name and center automatically."); return; }
+  if (url === bizUrl && !force) return;
+  bizUrl = url; $("bizres").disabled = true; setInfo("bizinfo", "", "Resolving link…");
+  try {
+    const p = await resolveLink(url);
+    if ($("bizlink").value.trim() !== url) return;         // input changed meanwhile
+    bizPlace = p;
+    if (p.name) $("business").value = p.name;
+    drawBizMarker(p); $("usebiz").style.display = "";
+    if (!ctrPlace) setCenter(p.lat, p.lng);
+    const match = p.data_id ? "ranks this exact place" : "ranks by name";
+    setInfo("bizinfo", p.approximate ? "warn" : "ok",
+      `✓ ${placeLine(p)} · ${match}` + (p.approximate ? "<br>⚠ Approximate location: check the ★ marker, or paste the place's own share link." : ""));
+  } catch(e){
+    bizPlace = null; bizUrl = ""; drawBizMarker(null); $("usebiz").style.display = "none";
+    setInfo("bizinfo", "bad", "✗ " + esc(e.message));
+  } finally { $("bizres").disabled = false; }
+}
+
+async function resolveCtr(force=false){
+  const url = tidyLink("ctrlink");
+  if (!url){ ctrPlace = null; ctrUrl = ""; setInfo("ctrinfo", "", ""); return; }
+  if (url === ctrUrl && !force) return;
+  ctrUrl = url; $("ctrres").disabled = true; setInfo("ctrinfo", "", "Resolving link…");
+  try {
+    const p = await resolveLink(url);
+    if ($("ctrlink").value.trim() !== url) return;
+    ctrPlace = p; setCenter(p.lat, p.lng);
+    setInfo("ctrinfo", p.approximate ? "warn" : "ok", `✓ Center: ${placeLine(p)}${p.approximate ? " (approximate)" : ""}`);
+  } catch(e){ ctrPlace = null; ctrUrl = ""; setInfo("ctrinfo", "bad", "✗ " + esc(e.message)); }
+  finally { $("ctrres").disabled = false; }
+}
+
+function manualCenter(){
+  if (ctrPlace) setInfo("ctrinfo", "", "Center moved manually (link ignored).");
+  ctrPlace = null; ctrUrl = ""; $("ctrlink").value = "";
+}
+
+function wireLinkInput(inputId, btnId, fn){
+  $(inputId).addEventListener("paste", () => setTimeout(() => fn(), 0));
+  $(inputId).addEventListener("change", () => fn());
+  $(inputId).addEventListener("keydown", e => { if (e.key === "Enter"){ e.preventDefault(); fn(true); }});
+  $(btnId).onclick = () => fn(true);
+}
+wireLinkInput("bizlink", "bizres", resolveBiz);
+wireLinkInput("ctrlink", "ctrres", resolveCtr);
+$("usebiz").onclick = () => { if (bizPlace){ manualCenter(); setInfo("ctrinfo", "", ""); setCenter(bizPlace.lat, bizPlace.lng); } };
+
+function gridParams(){
+  return { lat:+$("lat").value, lng:+$("lng").value, grid_size:+$("size").value,
+           distance_km:+$("dist").value, distance_mode:$("dmode").value };
+}
+
+let previewSeq = 0;
+async function preview(){
+  const seq = ++previewSeq;
+  try {
+    const g = await api("/api/grid/preview", {method:"POST", body:JSON.stringify(gridParams())});
+    if (seq !== previewSeq || scan) return;
+    pinLayer.clearLayers(); markers = {};
+    g.points.forEach(p => L.marker([p.lat, p.lng], {icon:L.divIcon({className:"", html:'<div class="pin preview"></div>', iconSize:[32,32], iconAnchor:[16,16]}), interactive:false}).addTo(pinLayer));
+    const n = g.points.length, half = (+$("size").value - 1)/2;
+    $("gridinfo").textContent = `${n} pins · ${g.spacing_km} km apart · ${(g.spacing_km*half).toFixed(2)} km center→edge`;
+    const cfg = window.CFG || {delay:[0.8,1.8], concurrency:3};
+    const secs = Math.ceil(n * ((cfg.delay[0]+cfg.delay[1])/2 + 0.8) / cfg.concurrency);   // ~0.8 s per request
+    $("eta").textContent = `Estimate: ~${secs < 90 ? secs + " s" : Math.ceil(secs/60) + " min"} for ${n} pins.`;
+    map.fitBounds(g.points.map(p => [p.lat, p.lng]), {padding:[60,60], maxZoom:15});
+  } catch(e){ $("gridinfo").textContent = e.message; }
+}
+
+function clearScanView(){
+  if (scan && scan.status === "running") return;
+  scan = null; stopPoll(); closeSide();
+  ["k-arp","k-atrp","k-solv","k-top10","k-prog"].forEach(id => $(id).textContent = "–");
+  $("csv").disabled = $("html").disabled = true;
+  $("scaninfo").innerHTML = "Preview — press <b>Run grid scan</b> to collect rankings.";
+  $("history").value = "";
+  drawBizMarker(bizPlace);
+}
+
+// ---------------------------------------------------------------- render scan
+function renderScan(s){
+  scan = s;
+  const m = s.metrics, prm = s.params;
+  $("k-arp").textContent = m.arp ?? "–";
+  $("k-atrp").textContent = m.atrp ?? "–";
+  $("k-solv").textContent = m.solv != null ? m.solv + "%" : "–";
+  $("k-top10").textContent = m.top10_pct != null ? m.top10_pct + "%" : "–";
+  $("k-prog").textContent = `${m.pins_done + m.pins_error}/${m.pins_total}`;
+  $("k-progsub").textContent = m.pins_error ? `${m.pins_error} errors` : `found in ${m.pins_found}`;
+  $("csv").disabled = $("html").disabled = false;
+  $("cancel").style.display = s.status === "running" ? "" : "none";
+  $("run").disabled = s.status === "running";
+  $("scaninfo").textContent = `${prm.business}${prm.target && prm.target !== prm.business ? " (exact place)" : ""} · “${prm.keyword}”${prm.query_sent && prm.query_sent !== prm.keyword ? ` (sent as “${prm.query_sent}”)` : ""} · ${prm.grid_size}×${prm.grid_size} · ${prm.spacing_km} km · z${prm.zoom} · gl=${prm.gl || "?"} · ${s.status}${s.error ? " — " + s.error : ""}`;
+
+  const firstDraw = !Object.keys(markers).length || !markers[0] || markers._scan !== s.id;
+  if (firstDraw){
+    pinLayer.clearLayers(); markers = {_scan:s.id};
+    center.setLatLng([prm.lat, prm.lng]);
+    drawBizMarker(prm.business_place);
+  }
+  s.points.forEach(p => {
+    const sel = selected === p.index ? " sel" : "";
+    const html = `<div class="pin${p.status==="running"?" running":""}${sel}" style="background:${COLORS[bucket(p)]}">${label(p)}</div>`;
+    const icon = L.divIcon({className:"", html, iconSize:[32,32], iconAnchor:[16,16]});
+    if (markers[p.index]) markers[p.index].setIcon(icon);
+    else {
+      const mk = L.marker([p.lat, p.lng], {icon, title:`Pin ${p.index+1}`}).addTo(pinLayer);
+      mk.on("click", () => openSide(p.index));
+      markers[p.index] = mk;
+    }
+  });
+  if (firstDraw) map.fitBounds(s.points.map(p => [p.lat, p.lng]), {padding:[60,60], maxZoom:15});
+  if (selected != null) openSide(selected, true);
+}
+
+function openSide(idx, refresh=false){
+  if (!scan) return;
+  const prev = selected; selected = idx;
+  if (!refresh && prev !== idx && prev != null && markers[prev]) renderScan(scan);
+  const p = scan.points[idx];
+  const b = bucket(p);
+  $("s-title").innerHTML = `Pin ${p.index+1} <span class="badge" style="background:${COLORS[b]}">${label(p) || p.status}</span>`;
+  $("s-sub").textContent = `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} · row ${p.row+1}, col ${p.col+1}${p.scraped_at ? " · " + p.scraped_at.slice(11,19) + " UTC" : ""}`;
+  let html = "";
+  if (p.status === "error") html = `<div class="err">Scrape failed: ${esc(p.error)}</div>`;
+  else if (p.status !== "done") html = `<div class="hint" style="padding:10px">This pin is ${esc(p.status)}…</div>`;
+  else if (!p.results.length) html = `<div class="hint" style="padding:10px">No results returned for this pin.</div>`;
+  else {
+    const me = p.rank;
+    html = "";
+    if (p.viewport_shift_km > 1) html += `<div class="err">Google moved the map ${p.viewport_shift_km} km away from this pin (often caused by a place name in the keyword), so treat this rank with caution.</div>`;
+    html += `<div class="hint" style="padding:6px">Top 10 at this coordinate${me == null ? " — target not in top 20" : me > 10 ? ` — target is #${me}` : ""}</div>`;
+    html += p.results.slice(0, 10).map(r => resRow(r, r.rank === me)).join("");
+    if (me != null && me > 10) html += resRow(p.results[me-1], true);
+  }
+  $("s-body").innerHTML = html;
+  $("side").classList.add("open");
+  if (!refresh) Object.entries(markers).forEach(([k, mk]) => { if (k !== "_scan") { const el = mk.getElement()?.firstChild; if (el) el.classList.toggle("sel", +k === idx); }});
+}
+function resRow(r, me){
+  const stars = r.rating != null ? `★ ${r.rating}` : "";
+  const rev = r.reviews_count != null ? ` (${r.reviews_count.toLocaleString()})` : "";
+  const link = r.link && /^https:\/\//.test(r.link) ? ` · <a href="${esc(r.link)}" target="_blank" rel="noopener">Maps ↗</a>` : "";
+  return `<div class="res${me ? " me" : ""}"><div class="n">${r.rank}</div><div><div class="t">${esc(r.name)}${me ? " ← target" : ""}</div>
+    <div class="m">${esc(stars + rev)}${r.category ? " · " + esc(r.category) : ""}${link}</div>
+    <div class="m">${esc(r.address)}</div></div></div>`;
+}
+function closeSide(){ $("side").classList.remove("open"); selected = null; }
+$("s-close").onclick = () => { closeSide(); if (scan) renderScan(scan); };
+
+// ---------------------------------------------------------------- scan lifecycle
+function stopPoll(){ if (pollTimer) clearTimeout(pollTimer); pollTimer = null; }
+async function loadScan(id){
+  stopPoll();
+  const s = await api(`/api/scans/${encodeURIComponent(id)}`);
+  if (!scan || scan.id !== s.id) { markers = {}; selected = null; closeSide(); }
+  renderScan(s);
+  if (s.status === "running") pollTimer = setTimeout(() => loadScan(id).catch(console.error), 2500);
+  else { $("run").disabled = false; refreshHistory(s.id); }
+}
+async function refreshHistory(sel){
+  const list = await api("/api/scans");
+  $("history").innerHTML = '<option value="">—</option>' + list.map(s =>
+    `<option value="${esc(s.id)}">${esc(s.created_at.slice(0,16).replace("T"," "))} · ${esc(s.business)} · ${esc(s.keyword)} · ${s.grid_size}×${s.grid_size} · ${esc(s.status)}</option>`).join("");
+  if (sel) $("history").value = sel;
+}
+$("history").onchange = e => { if (e.target.value) loadScan(e.target.value).catch(err => alertBox(err.message)); };
+
+$("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("run").disabled = true;
+  try {
+    // Finish any pending resolve. The typed name + lat/lng are sent as-is (they override the
+    // link); business_link is sent so the server matches the exact place id (cached resolve).
+    if ($("bizlink").value.trim() !== bizUrl) await resolveBiz();
+    if ($("bizlink").value.trim() && !bizPlace) throw new Error("The business link couldn't be resolved: fix or clear it.");
+    const body = {...gridParams(), business:$("business").value, keyword:$("keyword").value,
+                  zoom:+$("zoom").value, gl:$("gl").value.trim(), hl:$("hl").value.trim(),
+                  business_link: bizPlace ? bizUrl : null};
+    const {id} = await api("/api/scans", {method:"POST", body:JSON.stringify(body)});
+    scan = null; markers = {};
+    await refreshHistory(id);
+    await loadScan(id);
+  } catch(err){ alertBox(err.message); $("run").disabled = false; }
+});
+$("cancel").onclick = async () => { if (scan) { await api(`/api/scans/${scan.id}/cancel`, {method:"POST"}); $("cancel").disabled = true; setTimeout(() => $("cancel").disabled = false, 3000); } };
+$("csv").onclick = () => { if (scan) location.href = `/api/scans/${scan.id}/export.csv`; };
+$("html").onclick = () => { if (scan) location.href = `/api/scans/${scan.id}/report.html`; };
+function alertBox(msg){ $("health").className = "status bad"; $("health").innerHTML = `<b>Error:</b> ${esc(msg)}`; }
+
+// ---------------------------------------------------------------- misc
+function showConfig(){
+  const c = window.CFG; if (!c) return;
+  $("health").className = "status ok";
+  $("health").innerHTML = `<b>Ready</b> — ${c.concurrency} parallel · ${c.delay[0]}–${c.delay[1]} s jitter · ${c.retries} retries · proxy ${c.proxy ? "on" : "off"}`;
+}
+["size","dist","dmode"].forEach(id => $(id).addEventListener("change", () => { clearScanView(); preview(); }));
+["lat","lng"].forEach(id => $(id).addEventListener("change", () => setCenter(+$("lat").value, +$("lng").value)));
+$("geo").onclick = async () => {
+  const q = $("place").value.trim(); if (!q) return;
+  try {
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
+    const j = await r.json();
+    if (!j.length) return alertBox("Place not found");
+    setCenter(+j[0].lat, +j[0].lon);
+  } catch(e){ alertBox("Geocoding failed: " + e.message); }
+};
+$("place").addEventListener("keydown", e => { if (e.key === "Enter"){ e.preventDefault(); $("geo").click(); }});
+
+(async () => {
+  try { window.CFG = await api("/api/config"); $("gl").value = CFG.gl; $("hl").value = CFG.hl; showConfig(); } catch(e){ alertBox(e.message); }
+  preview(); refreshHistory();
+})();
+</script>
+</body>
+</html>

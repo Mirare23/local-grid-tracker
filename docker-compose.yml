@@ -1,0 +1,36 @@
+name: local-grid-tracker
+
+# Shared by both services: same image, same env, same persistent folders.
+x-app: &app
+  build: .
+  image: local-grid-tracker:latest
+  env_file: .env
+  # Run as the VPS user that owns ./data and ./reports (deploy.sh writes APP_UID/APP_GID to .env).
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  restart: unless-stopped
+  volumes:
+    - ./reports:/app/reports
+    - ./data:/app/data          # data/scans (dashboard) + data/bot_scans (Telegram bot)
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  web:
+    <<: *app
+    # Bound to localhost by default: the dashboard has no login. Put a reverse proxy with auth
+    # in front of it, or set DASHBOARD_BIND=0.0.0.0 in ENV_FILE to expose it directly.
+    ports:
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  bot:
+    <<: *app
+    command: ["python", "bot.py"]

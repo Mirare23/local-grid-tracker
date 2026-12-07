@@ -1,0 +1,85 @@
+name: Deploy to VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Never run two deploys against the VPS at once; a newer push waits for the running one.
+concurrency:
+  group: deploy-vps
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout (for scripts/deploy.sh)
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}               # optional, default 22
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }} # optional, pins the host key
+        run: |
+          set -euo pipefail
+          for v in VPS_HOST VPS_USER VPS_SSH_KEY; do
+            [ -n "${!v}" ] || { echo "::error::Secret $v is not set"; exit 1; }
+          done
+          port="${VPS_PORT:-22}"
+
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          if [ -n "$VPS_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::VPS_KNOWN_HOSTS is not set; trusting the host key from ssh-keyscan."
+            ssh-keyscan -p "$port" -H "$VPS_HOST" > ~/.ssh/known_hosts 2>/dev/null
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $VPS_HOST
+            Port $port
+            User $VPS_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+            ServerAliveCountMax 6
+          EOF
+          chmod 600 ~/.ssh/config
+
+          ssh vps 'echo "SSH OK: $(whoami)@$(hostname)"'
+
+      - name: Deploy over SSH
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+          GH_TOKEN: ${{ github.token }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          [ -n "$ENV_FILE" ] || { echo "::error::Secret ENV_FILE is not set"; exit 1; }
+
+          # The secrets travel inside the script on ssh's stdin: not in argv, not in shell history.
+          # base64 keeps any quotes, $ or newlines in ENV_FILE intact.
+          {
+            printf 'ENV_B64=%s\n'  "$(printf '%s' "$ENV_FILE" | base64 -w0)"
+            printf 'GH_TOKEN=%s\n' "$GH_TOKEN"
+            printf 'REPO_URL=%s\n' "$REPO_URL"
+            cat scripts/deploy.sh
+          } | ssh vps 'bash -s'
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -rf ~/.ssh
