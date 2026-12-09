@@ -86,7 +86,7 @@ RESULTS = [{"rank": 1, "name": "Warung Sunset", "data_id": "0x1:0x2", "place_id"
             "rating": 4.6, "reviews_count": 900, "category": "Cafe", "categories": []}]
 
 
-def test_web_scan_saves_report_and_serves_it(reports, tmp_path, monkeypatch):
+def test_web_scan_saves_report_and_serves_it(reports, tmp_path, monkeypatch, api_headers):
     monkeypatch.delenv("FETCH_REVIEWS", raising=False)
     monkeypatch.setattr(main, "store", ScanStore(tmp_path / "scans"))
     monkeypatch.setattr(main, "GoogleMapsScraper", _fake_scraper_cls(RESULTS))
@@ -111,7 +111,9 @@ def test_web_scan_saves_report_and_serves_it(reports, tmp_path, monkeypatch):
     assert "Warung Sunset" in r.text
     assert client.get("/reports/").status_code == 404          # no directory listing
     assert client.get("/reports/nope_0000000000.html").status_code == 404
-    assert client.get(f"/api/scans/{scan['id']}").json()["report_url"] == done["report_url"]
+    # The report itself is public (no login above); the API needs a session or key.
+    assert client.get(f"/api/scans/{scan['id']}").status_code == 401
+    assert client.get(f"/api/scans/{scan['id']}", headers=api_headers).json()["report_url"] == done["report_url"]
 
 
 def test_bot_summary_links_report(reports, tmp_path, monkeypatch):

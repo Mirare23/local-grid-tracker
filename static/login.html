@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark light">
+<title>Sign in · Local Grid Tracker</title>
+<style>
+  /* Same palette as the dashboard (static/index.html); a light variant for light-mode systems. */
+  :root{--bg:#0f172a;--panel:#111827;--line:#1f2937;--field:#0b1220;--field-line:#334155;
+        --text:#e5e7eb;--muted:#94a3b8;--accent:#3b82f6;--accent-hover:#2563eb;
+        --err-bg:rgba(220,38,38,.12);--err-line:rgba(248,113,113,.4);--err-text:#fca5a5}
+  @media (prefers-color-scheme: light){
+    :root{--bg:#f1f5f9;--panel:#ffffff;--line:#e2e8f0;--field:#f8fafc;--field-line:#cbd5e1;
+          --text:#0f172a;--muted:#64748b;--err-bg:#fef2f2;--err-line:#fecaca;--err-text:#b91c1c}
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;-webkit-text-size-adjust:100%;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--text);background:var(--bg)}
+  body{display:flex;align-items:center;justify-content:center;padding:24px 16px}
+  .card{width:100%;max-width:360px;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:28px 24px 24px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+  h1{font-size:18px;margin:0 0 4px}
+  .tag{color:var(--muted);font-size:13px;margin:0 0 20px}
+  label{display:block;font-size:12px;color:var(--muted);margin:14px 0 5px}
+  input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border-radius:8px;
+    border:1px solid var(--field-line);background:var(--field);color:var(--text)}
+  input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+  button{width:100%;margin-top:20px;font:inherit;font-size:15px;font-weight:600;cursor:pointer;border:0;
+    border-radius:8px;padding:11px 12px;background:var(--accent);color:#fff}
+  button:hover{background:var(--accent-hover)}
+  button:disabled{opacity:.6;cursor:default}
+  .error{font-size:13px;line-height:1.4;padding:9px 11px;border-radius:8px;margin-bottom:4px;
+    background:var(--err-bg);border:1px solid var(--err-line);color:var(--err-text)}
+  .foot{margin:18px 0 0;font-size:12px;color:var(--muted);text-align:center}
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>📍 Local Grid Tracker</h1>
+  <p class="tag">Sign in to open the dashboard.</p>
+  {{error}}
+  <form method="post" action="/login" autocomplete="on">
+    <input type="hidden" name="next" value="{{next}}">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" value="{{username}}" autocomplete="username"
+      autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+  <p class="foot">Client reports open from their own link, no sign-in needed.</p>
+</main>
+<script>
+  // Put the cursor in the password box when the username is already filled (after an error).
+  const u = document.getElementById("username");
+  if (u.value) document.getElementById("password").focus();
+  document.querySelector("form").addEventListener("submit", e => {
+    e.target.querySelector("button").disabled = true;
+  });
+  // Re-enable after Back (the page may come from the back/forward cache).
+  addEventListener("pageshow", () => { document.querySelector("button").disabled = false; });
+</script>
+</body>
+</html>

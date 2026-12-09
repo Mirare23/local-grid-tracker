@@ -30,7 +30,8 @@ pip install -r requirements.txt
 # 1) sanity check: one coordinate, top 5
 python cli_test.py --keyword "coffee shop" --lat -6.2088 --lng 106.8456 --zoom 15
 
-# 2) dashboard
+# 2) dashboard (needs a login: put these in .env, see "Dashboard login")
+#    ENV=dev  AUTH_USERNAME=admin  AUTH_PASSWORD=<anything>
 uvicorn app.main:app --port 8000      # open http://localhost:8000
 
 # tests
@@ -101,6 +102,30 @@ Every finished scan (dashboard or `/scan`) saves its HTML report to `REPORTS_DIR
 - Reports older than 30 days are deleted at startup and after each scan.
 - In Docker, both services write to `/app/reports`, bind-mounted from `./reports` on the VPS.
 
+## Dashboard login
+
+The web service asks for a username and password before it shows the dashboard or answers any API call. Only `/login`, `/logout`, `/health` and `/reports/...` (the client reports) work without signing in. A browser that isn't signed in is sent to `/login?next=<page>`. API calls (`/api/...`, or anything sent with `Accept: application/json` or `X-Requested-With`) get `401` instead.
+
+Production setup (`.env` / the `ENV_FILE` secret):
+
+```bash
+python -m app.auth                                             # prints AUTH_PASSWORD_HASH=pbkdf2_sha256:...
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # value for SESSION_SECRET_KEY
+```
+
+```env
+AUTH_USERNAME=admin
+AUTH_PASSWORD_HASH=pbkdf2_sha256:600000:...
+SESSION_SECRET_KEY=<random 48+ chars>
+FORWARDED_ALLOW_IPS=*
+```
+
+- Sessions are a signed cookie (`HttpOnly`, `SameSite=Lax`, `Secure` unless `ENV=dev`), valid for 7 days from sign-in. Changing the password or username signs everyone out, and so does changing `SESSION_SECRET_KEY`.
+- After 5 failed attempts in 15 minutes from one IP or for one username, sign-in is locked for 30 s, doubling with each further failure up to 15 min. `FORWARDED_ALLOW_IPS=*` lets uvicorn see the real client IP behind the proxy. Without it, all visitors count as one IP.
+- `/docs`, `/redoc` and `/openapi.json` only exist with `ENV=dev`. Even then they need a login.
+- For scripts, set `API_ACCESS_KEY` and send it as the `X-API-Key` header.
+- With neither `AUTH_PASSWORD_HASH` nor `AUTH_PASSWORD` set, nobody can sign in. `AUTH_PASSWORD` (plain text) is meant for local runs.
+
 ## Deploy (Docker Compose on a VPS)
 
 `docker-compose.yml` runs two services from one image: `web`, the dashboard on `127.0.0.1:8000`, and `bot`, the Telegram bot. `./data` and `./reports` are bind-mounted, so scans survive rebuilds.
@@ -111,7 +136,7 @@ Every push to `main` runs [.github/workflows/deploy.yml](.github/workflows/deplo
 3. runs `docker compose up -d --build --remove-orphans`
 4. prints `ps` and the last 20 log lines, and fails the job if any service isn't running
 
-The VPS needs `git`, Docker with the compose plugin, and a deploy user in the `docker` group. A reverse proxy (Nginx, Caddy, …) terminates HTTPS for `check.ryugastudio.com` and forwards to `127.0.0.1:8000`. The dashboard has no login, so the proxy should require auth for everything except `/reports/`, which clients must reach without logging in.
+The VPS needs `git`, Docker with the compose plugin, and a deploy user in the `docker` group. A reverse proxy (Nginx, Caddy, …) terminates HTTPS for `check.ryugastudio.com` and forwards to `127.0.0.1:8000`. The app has its own login (see [Dashboard login](#dashboard-login)), so the proxy needs no auth rules: `/reports/` stays public for clients, everything else asks for a login.
 
 Secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (private key), `ENV_FILE` (full `.env` contents). Optional: `VPS_PORT`, `VPS_KNOWN_HOSTS`.
 
@@ -119,6 +144,10 @@ Secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (private key), `ENV_FILE` (full `
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `ENV` | *(production)* | `dev` for local runs: cookie without `Secure`, `/docs` enabled |
+| `AUTH_USERNAME` / `AUTH_PASSWORD_HASH` | *(unset)* | dashboard login; hash from `python -m app.auth` (`AUTH_PASSWORD` = plain-text dev fallback) |
+| `SESSION_SECRET_KEY` | *(random per start)* | signs the session cookie; set it, or every restart signs users out |
+| `API_ACCESS_KEY` | *(unset)* | optional `X-API-Key` for scripts calling `/api/...` |
 | `GOOGLE_GL` | `id` | default country code (can be changed per scan in the UI) |
 | `GOOGLE_HL` | `en` | default interface language |
 | `PROXY_URL` | *(unset)* | e.g. `http://user:pass@host:port` or `socks5h://host:1080` |

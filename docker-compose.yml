@@ -24,12 +24,12 @@ x-app: &app
 services:
   web:
     <<: *app
-    # Bound to localhost: the reverse proxy for check.ryugastudio.com forwards to it. The
-    # dashboard has no login, so the proxy should protect everything except /reports/.
+    # Bound to localhost: the reverse proxy for check.ryugastudio.com forwards to it. The app
+    # asks for a login itself (AUTH_* in .env); /reports/ and /health stay public.
     ports:
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3

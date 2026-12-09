@@ -232,7 +232,7 @@ def test_scan_inputs_precedence(monkeypatch):
 
 # ---------------------------------------------------------------- API
 @pytest.fixture
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, tmp_path, api_headers):
     from fastapi.testclient import TestClient
     from app import main
     from app.store import ScanStore
@@ -242,7 +242,7 @@ def client(monkeypatch, tmp_path):
         return None
     monkeypatch.setattr(main, "_run_scan", no_run)
     _use(monkeypatch, {})
-    return TestClient(main.app), main
+    return TestClient(main.app, headers=api_headers), main
 
 
 def test_api_resolve_link(client):

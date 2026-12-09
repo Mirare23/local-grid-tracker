@@ -29,6 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import AliasChoices, BaseModel, Field, field_validator
 from typing_extensions import Literal
 
+from . import auth
 from .engine import (maybe_collect_review_metrics, new_scan_doc, now_iso, pin_error_fields,
                      pin_result_fields, scan_target)
 from .grid import ALLOWED_SIZES, generate_grid, spacing_from_radius
@@ -55,7 +56,10 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Local Grid Tracker", lifespan=lifespan)
+# /docs, /redoc and /openapi.json exist only with ENV=dev.
+app = FastAPI(title="Local Grid Tracker", lifespan=lifespan, **auth.docs_kwargs())
+# Login required everywhere except /login, /logout, /health and /reports/... (app/auth.py).
+auth.install(app)
 store = ScanStore(BASE_DIR / "data" / "scans")
 # Saved client reports: https://<PUBLIC_BASE_URL>/reports/<venue>_<random>.html
 # StaticFiles serves files only (no directory listing). Created before mounting.
@@ -193,9 +197,14 @@ async def _publish(scan_id: str) -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ routes
+@app.get("/health", include_in_schema=False)
+def health():
+    return {"ok": True}
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return FileResponse(BASE_DIR / "static" / "index.html")
+    return FileResponse(BASE_DIR / "static" / "index.html", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/config")
