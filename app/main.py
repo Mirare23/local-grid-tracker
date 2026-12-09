@@ -1,24 +1,40 @@
 """Local SEO geo-grid rank tracker — FastAPI backend.
 
-Run:  uvicorn app.main:app --port 8001
+Run:  uvicorn app.main:app --port 8000
 """
 from __future__ import annotations
 
 import asyncio
+import logging
+from contextlib import asynccontextmanager
 import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
+from dotenv import load_dotenv
+
+# Load .env before importing the app modules (like bot.py), so `uvicorn app.main:app` run
+# outside Docker gets FETCH_REVIEWS, SERPER_API_KEY, PROXY_URL, ... too. Real environment
+# variables (docker-compose env_file) take precedence.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+# uvicorn only configures its own loggers; without this, scan / review INFO lines vanish.
+if not logging.getLogger().handlers:
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import AliasChoices, BaseModel, Field, field_validator
 from typing_extensions import Literal
 
-from .engine import new_scan_doc, now_iso, pin_error_fields, pin_result_fields, scan_target
+from .engine import (maybe_collect_review_metrics, new_scan_doc, now_iso, pin_error_fields,
+                     pin_result_fields, scan_target)
 from .grid import ALLOWED_SIZES, generate_grid, spacing_from_radius
 from .ranking import aggregate_competitors, compute_metrics
-from .report import render_csv, render_html_report
+from .report import (cleanup_old_reports, publish_report, render_csv, render_html_report,
+                     reports_dir)
 from .scraper import (BlockedError, GoogleMapsScraper, LinkResolveError, ScraperError,
                       resolve_gmaps_link, resolve_scan_inputs)
 from .store import ScanStore
@@ -27,8 +43,24 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_GL = os.getenv("GOOGLE_GL", "id").lower()
 DEFAULT_HL = os.getenv("GOOGLE_HL", "en").lower()
 
-app = FastAPI(title="Local Grid Tracker")
+log = logging.getLogger("main")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        cleanup_old_reports()
+    except OSError as e:
+        log.warning("report cleanup failed: %s", e)
+    yield
+
+
+app = FastAPI(title="Local Grid Tracker", lifespan=lifespan)
 store = ScanStore(BASE_DIR / "data" / "scans")
+# Saved client reports: https://<PUBLIC_BASE_URL>/reports/<venue>_<random>.html
+# StaticFiles serves files only (no directory listing). Created before mounting.
+REPORTS_DIR = reports_dir()
+app.mount("/reports", StaticFiles(directory=REPORTS_DIR), name="reports")
 _cancelled: Set[str] = set()
 _tasks: Set[asyncio.Task] = set()   # keep references so tasks aren't garbage-collected
 
@@ -128,12 +160,36 @@ async def _run_scan(scan_id: str) -> None:
         order = sorted(scan["points"], key=lambda p: max(abs(p["row"] - half), abs(p["col"] - half)))
         async with GoogleMapsScraper(gl=prm["gl"], hl=prm["hl"]) as scraper:
             await asyncio.gather(*(_scan_point(scraper, scan_id, p, prm) for p in order))
-        store.update(scan_id, status="cancelled" if scan_id in _cancelled else "done",
-                     finished_at=now_iso())
+            if scan_id not in _cancelled:
+                reviews = await maybe_collect_review_metrics(scraper, store.get(scan_id))
+                if reviews is not None:
+                    store.update(scan_id, review_metrics=reviews)
+        if scan_id in _cancelled:
+            store.update(scan_id, status="cancelled", finished_at=now_iso())
+        else:
+            # Publish first so the dashboard never sees "done" without the report link.
+            store.update(scan_id, status="done", finished_at=now_iso(), **await _publish(scan_id))
     except Exception as e:  # noqa: BLE001
         store.update(scan_id, status="error", error=str(e)[:300], finished_at=now_iso())
     finally:
         _cancelled.discard(scan_id)
+
+
+async def _publish(scan_id: str) -> Dict[str, Any]:
+    """Save the finished scan's report to REPORTS_DIR. Returns the fields to store on the
+    scan ({} when no pin succeeded or saving failed: the scan itself still completes)."""
+    scan = store.get(scan_id)
+    metrics = compute_metrics(scan["points"])
+    if not metrics["pins_done"]:
+        return {}
+    try:
+        saved = await asyncio.to_thread(publish_report, scan, metrics,
+                                        aggregate_competitors(scan["points"], scan_target(scan["params"])))
+    except Exception:  # noqa: BLE001
+        log.exception("saving report for scan %s failed", scan_id)
+        return {}
+    log.info("report for scan %s: %s", scan_id, saved["url"])
+    return {"report_file": saved["filename"], "report_url": saved["url"]}
 
 
 # ------------------------------------------------------------------ routes

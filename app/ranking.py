@@ -109,6 +109,8 @@ def aggregate_competitors(points: List[Dict], target: str, limit: int = 10) -> L
                 continue
             a = agg.setdefault(key, {
                 "name": row.get("name"), "category": row.get("category"),
+                "data_id": row.get("data_id"), "place_id": row.get("place_id"),
+                "cid": row.get("cid"), "address": row.get("address"), "link": row.get("link"),
                 "rating": row.get("rating"), "reviews_count": row.get("reviews_count"),
                 "appearances": 0, "top3": 0, "_rank_sum": 0,
             })
@@ -122,3 +124,29 @@ def aggregate_competitors(points: List[Dict], target: str, limit: int = 10) -> L
         out.append(a)
     out.sort(key=lambda a: (-a["top3"], -a["appearances"], a["avg_rank"]))
     return out[:limit]
+
+
+_LISTING_KEYS = ("name", "data_id", "cid", "place_id", "rating", "reviews_count", "category",
+                 "categories", "address", "website", "phone", "link")
+
+
+def target_listing(points: List[Dict], target: str) -> Dict:
+    """The target's own Maps listing, from the first result list it appears in ({} if never)."""
+    for p in points:
+        if p.get("status") != "done":
+            continue
+        for row in p.get("results") or []:
+            if is_target(row, target):
+                return {k: row.get(k) for k in _LISTING_KEYS}
+    return {}
+
+
+def review_keys(row: Dict) -> List[str]:
+    """Keys a venue's review metrics are stored / looked up under (scan["review_metrics"]):
+    its ids, then its normalized name, so a venue whose result row lacked an id still
+    finds metrics fetched via a resolved id."""
+    keys = [str(row[k]) for k in ("data_id", "cid", "place_id") if row.get(k)]
+    name = norm(row.get("name"))
+    if name:
+        keys.append("name:" + name)
+    return keys

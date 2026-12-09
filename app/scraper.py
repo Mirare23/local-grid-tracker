@@ -29,6 +29,7 @@ Location accuracy (verified 2026-12, live A/B from an IP in Bali):
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import math
@@ -43,7 +44,7 @@ from curl_cffi.requests import AsyncSession
 from curl_cffi.requests.exceptions import RequestException
 
 from .grid import haversine_km
-from .ranking import MAX_RANK, find_rank
+from .ranking import MAX_RANK, find_rank, is_target
 
 log = logging.getLogger("scraper")
 
@@ -333,6 +334,327 @@ class GoogleMapsScraper:
             if last_err:
                 raise last_err
             return empty
+
+    async def fetch_reviews(self, place_ref: str, limit: Optional[int] = None) -> Optional[List[Dict]]:
+        """Newest-first review sample for one place, or None when it can't be read.
+
+        `place_ref` is a data_id (0x..:0x..) or a place_id (ChIJ..). With SERPER_API_KEY
+        set, reviews come from Serper's /reviews API; otherwise Google's review RPC is tried
+        directly (which currently answers 403 to plain clients, giving None).
+
+        One attempt, no retries: review data is a nice-to-have and must never slow a scan
+        down or fail it. Any HTTP error, block or unexpected layout returns None, which the
+        report shows as "not captured".
+        """
+        assert self.sem is not None, "use `async with GoogleMapsScraper()`"
+        limit = limit or REVIEW_SAMPLE
+        if serper_api_key():
+            return await self._fetch_reviews_serper(place_ref, limit)
+        if not _DATA_ID_RE.fullmatch(place_ref or ""):
+            return None   # the direct RPC needs a data_id
+        params = {"authuser": "0", "hl": self.hl, "pb": build_reviews_pb(place_ref, limit)}
+        async with self.sem:
+            await asyncio.sleep(random.uniform(*self.delay))
+            try:
+                async with self.new_session() as session:
+                    r = await session.get(REVIEWS_URL, params=params)
+                if r.status_code != 200:
+                    log.info("reviews for %s: HTTP %s (not captured)", place_ref, r.status_code)
+                    return None
+                return parse_reviews_payload(r.text)[:limit]
+            except (RequestException, ScraperError, ValueError) as e:
+                log.info("reviews for %s not captured: %s", place_ref, e)
+                return None
+
+    async def lookup_place(self, name: str, address: Optional[str] = None) -> Optional[Dict]:
+        """Exact-name place lookup (tbm=map at world zoom), used only to find a missing id for
+        the few venues whose reviews are read. Returns the place only if its name matches."""
+        assert self.sem is not None, "use `async with GoogleMapsScraper()`"
+        if not (name or "").strip():
+            return None
+        text = f"{name}, {address}" if address else name
+        async with self.sem:
+            await asyncio.sleep(random.uniform(*self.delay))
+            async with self.new_session() as session:
+                place, _ = await _lookup_place(session, text, self.hl)
+        return place if place and is_target(place, name) else None
+
+    async def _fetch_reviews_serper(self, place_ref: str, limit: int) -> Optional[List[Dict]]:
+        query = serper_place_query(place_ref)
+        if query is None:
+            return None
+        key = serper_api_key()
+        headers = {"X-API-KEY": key, "Content-Type": "application/json"}
+        reviews: List[Dict] = []
+        token: Optional[str] = None
+        async with self.sem:
+            try:
+                async with self.new_session() as session:
+                    # ~10 reviews per page: one request per page, at most enough pages for `limit`.
+                    for _ in range(max(1, math.ceil(limit / SERPER_PAGE_SIZE))):
+                        body = dict(query, sortBy="newest", hl=self.hl, gl=self.gl)
+                        if token:
+                            body["nextPageToken"] = token
+                        r = await session.post(SERPER_REVIEWS_URL, headers=headers,
+                                               data=json.dumps(body))
+                        if r.status_code != 200:
+                            # 401/403 bad key, 400/429 out of credits: never log the key itself.
+                            log.warning("Serper reviews for %s: HTTP %s (not captured)",
+                                        place_ref, r.status_code)
+                            return None
+                        page = parse_serper_reviews(r.json())
+                        reviews += page["reviews"]
+                        token = page["next"]
+                        if not token or not page["reviews"] or len(reviews) >= limit:
+                            break
+            except (RequestException, ScraperError, ValueError) as e:
+                log.info("Serper reviews for %s not captured: %s", place_ref, e)
+                return None   # a partial sample would undercount the last 30 days
+        return reviews[:limit]
+
+
+# --------------------------------------------------------------------- reviews
+# Review velocity (reviews in the last 30 days) and owner reply rate for the target and
+# the top few competitors. Off unless FETCH_REVIEWS=1.
+#
+# Sources, in order: Serper /reviews when SERPER_API_KEY is set (fields used:
+# reviews[].date / isoDate / response, nextPageToken; check with `cli_test.py --reviews`),
+# else Google's own review RPC below.
+#
+# Direct RPC NOT YET VERIFIED against a live response (2026-12): from this client the endpoint below
+# answered HTTP 403, so the layout in _review_from_record is based on the publicly known
+# listugcposts structure, not on a capture. Before enabling it, run
+#   python cli_test.py --reviews <data_id>
+# and check the parsed dates and replies against the place's reviews on Google Maps.
+# Everything downstream (date parsing, metrics, report) is layout-independent and tested.
+REVIEWS_URL = "https://www.google.com/maps/rpc/listugcposts"
+
+
+def fetch_reviews_enabled() -> bool:
+    """FETCH_REVIEWS=1, read at call time: the web app loads .env after some imports, and a
+    flag frozen at import time silently disabled reviews in full scans."""
+    return os.getenv("FETCH_REVIEWS", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def review_source() -> str:
+    """"serper" when SERPER_API_KEY is set, else "direct" (Google's RPC, currently 403)."""
+    return "serper" if serper_api_key() else "direct"
+
+
+def extract_data_id(*texts: Any) -> Optional[str]:
+    """First 0x..:0x.. data_id found in Maps URLs / place fields (link, resolved_url, ...)."""
+    for t in texts:
+        if isinstance(t, str) and t:
+            m = _DATA_ID_RE.search(unquote(t))
+            if m:
+                return m.group(1).lower()
+    return None
+REVIEW_SAMPLE = int(os.getenv("REVIEW_SAMPLE", "20"))   # reviews read per place, newest first
+
+# Serper (https://serper.dev) /reviews: the working source while the direct RPC answers 403.
+# Costs one Serper credit per page of ~10 reviews, so REVIEW_SAMPLE=20 is 2 credits per venue.
+SERPER_REVIEWS_URL = "https://google.serper.dev/reviews"
+SERPER_PAGE_SIZE = 10
+_PLACE_ID_RE = re.compile(r"^ChIJ[\w-]{10,}$")
+
+
+def serper_api_key() -> str:
+    """Read at call time, so a .env loaded after import (cli_test.py) still counts."""
+    return os.getenv("SERPER_API_KEY", "").strip()
+
+
+def serper_place_query(place_ref: str) -> Optional[Dict[str, str]]:
+    """Serper place selector: {"cid": "<decimal>"} from a data_id, {"placeId": ..} from a
+    ChIJ place id, else None."""
+    ref = (place_ref or "").strip()
+    if _DATA_ID_RE.fullmatch(ref):
+        cid = _cid_from_data_id(ref)
+        return {"cid": cid} if cid else None
+    if _PLACE_ID_RE.match(ref):
+        return {"placeId": ref}
+    if re.fullmatch(r"\d{6,}", ref):
+        return {"cid": ref}
+    return None
+
+
+def _iso_seconds(value: Any) -> Optional[float]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        d = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return d.timestamp()
+
+
+def _has_owner_response(resp: Any) -> bool:
+    if isinstance(resp, str):
+        return bool(resp.strip())
+    if isinstance(resp, dict):
+        return any(isinstance(resp.get(k), str) and resp[k].strip()
+                   for k in ("snippet", "text", "response", "content"))
+    return bool(resp) and not isinstance(resp, (int, float))
+
+
+def parse_serper_reviews(data: Any) -> Dict[str, Any]:
+    """{"reviews": [normalized], "next": token|None} from a Serper /reviews response.
+
+    Each review: `isoDate` (exact, preferred) -> timestamp, `date` ("2 weeks ago") -> when,
+    a non-empty `response` -> owner_reply. Raises ScraperError if `reviews` isn't a list.
+    """
+    if not isinstance(data, dict):
+        raise ScraperError("unexpected Serper response")
+    items = data.get("reviews")
+    if items is None:
+        items = []
+    if not isinstance(items, list):
+        raise ScraperError("unexpected Serper reviews layout")
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        out.append({"when": it.get("date") if isinstance(it.get("date"), str) else None,
+                    "timestamp": _iso_seconds(it.get("isoDate")),
+                    "owner_reply": _has_owner_response(it.get("response"))})
+    token = data.get("nextPageToken")
+    return {"reviews": out, "next": token if isinstance(token, str) and token else None}
+
+
+def build_reviews_pb(data_id: str, count: int = REVIEW_SAMPLE) -> str:
+    return (f"!1m7!1s{data_id}!3s!6m4!4m1!1e1!4m1!1e3!2m2!1i{count}!2s!5m2!1s!7e81"
+            "!8m9!2b1!3b1!5b1!7b1!12m4!1b1!2b1!4m1!1e1!11m0"
+            "!13m1!1e2")                                   # sort: 2 = newest first
+
+
+_REL_AGE_RE = re.compile(r"\b(a|an|one|\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago\b", re.I)
+_RECENT_WORDS_RE = re.compile(r"\b(just now|moments? ago|today|yesterday)\b", re.I)
+_EXACT_DATE_FORMATS = ("%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y")
+_UNIT_DAYS = {"second": 0, "minute": 0, "hour": 0, "day": 1, "week": 7}
+
+
+def _epoch_seconds(ts: Any) -> Optional[float]:
+    """Unix time from s / ms / µs epoch numbers (Google uses µs); None if implausible."""
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool) or ts <= 0:
+        return None
+    for div in (1e6, 1e3, 1.0):
+        sec = ts / div
+        if 946684800 <= sec <= 4102444800:          # 2000-01-01 .. 2100-01-01
+            return sec
+    return None
+
+
+def _exact_date_seconds(text: str) -> Optional[float]:
+    t = re.sub(r"^\s*(?:edited\s+)?", "", text or "", flags=re.I).strip()
+    for fmt in _EXACT_DATE_FORMATS:
+        try:
+            return dt.datetime.strptime(t, fmt).replace(tzinfo=dt.timezone.utc).timestamp()
+        except ValueError:
+            continue
+    return None
+
+
+def review_within_days(when: Optional[str], timestamp: Any = None, days: int = 30,
+                       now: Optional[float] = None) -> Optional[bool]:
+    """Whether a review is at most `days` old. None when its age can't be read.
+
+    An exact timestamp or date wins. Relative strings ("3 days ago", "a week ago",
+    "2 weeks ago", "Edited 3 weeks ago") are counted by their stated age. "a month ago",
+    "N months ago" and "years ago" are treated as older than 30 days, because Google
+    switches to months once a review is roughly four weeks old.
+    """
+    now = time.time() if now is None else now
+    sec = _epoch_seconds(timestamp)
+    if sec is None and when:
+        sec = _exact_date_seconds(when)
+    if sec is not None:
+        return (now - sec) / 86400 <= days   # clock skew (slightly future) counts as recent
+    if not when:
+        return None
+    if _RECENT_WORDS_RE.search(when):
+        return True
+    m = _REL_AGE_RE.search(when)
+    if not m:
+        return None
+    qty = 1 if m.group(1).lower() in ("a", "an", "one") else int(m.group(1))
+    unit = m.group(2).lower()
+    if unit in ("month", "year"):
+        return False
+    return qty * _UNIT_DAYS[unit] <= days
+
+
+def compute_review_metrics(reviews: Optional[List[Dict]], *, newest_first: bool = True,
+                           sample_limit: Optional[int] = None,
+                           now: Optional[float] = None) -> Dict[str, Any]:
+    """reviews_last_30_days and owner_reply_rate_pct from a review sample.
+
+    `reviews` items: {"when": "2 weeks ago" | None, "timestamp": epoch | None,
+    "owner_reply": bool}. None (fetch failed) gives None for both metrics.
+
+    * reviews_last_30_days needs a newest-first sample (otherwise None). If every review
+      in a full sample is recent, the true count may be higher: `reviews_last_30_days_capped`
+      is set so the report can show "20+". If fewer than half the dates can be read, the
+      count is unreliable and is None.
+    * owner_reply_rate_pct = round(replied / sampled * 100, 1), None for an empty sample.
+    """
+    out: Dict[str, Any] = {"reviews_last_30_days": None, "reviews_last_30_days_capped": False,
+                           "owner_reply_rate_pct": None, "sampled_reviews": 0}
+    if reviews is None:
+        return out
+    n = len(reviews)
+    out["sampled_reviews"] = n
+    if n:
+        replied = sum(1 for r in reviews if r.get("owner_reply"))
+        out["owner_reply_rate_pct"] = round(replied / n * 100, 1)
+    if newest_first:
+        flags = [review_within_days(r.get("when"), r.get("timestamp"), now=now) for r in reviews]
+        known = [f for f in flags if f is not None]
+        if n == 0:
+            out["reviews_last_30_days"] = 0
+        elif len(known) * 2 >= n:
+            out["reviews_last_30_days"] = sum(1 for f in known if f)
+            out["reviews_last_30_days_capped"] = bool(
+                sample_limit and n >= sample_limit and flags[-1] is True)
+    return out
+
+
+def _first_age_string(node: Any, depth: int = 0) -> Optional[str]:
+    if isinstance(node, str):
+        return node if (_REL_AGE_RE.search(node) or _RECENT_WORDS_RE.search(node)) and len(node) < 40 else None
+    if isinstance(node, list) and depth < 3:
+        for x in node:
+            hit = _first_age_string(x, depth + 1)
+            if hit:
+                return hit
+    return None
+
+
+def _review_from_record(rv: List) -> Dict[str, Any]:
+    """UNVERIFIED layout (see section comment). rv = one review record:
+        [1][2]          created timestamp (µs)
+        [1][6]          relative age, e.g. "2 weeks ago" (searched shallowly in [1])
+        [3][14][0][0]   owner response text (present only when the owner replied)
+    """
+    meta = _get(rv, 1)
+    reply = _get(rv, 3, 14, 0, 0)
+    return {"when": _first_age_string(meta), "timestamp": _get(meta, 2),
+            "owner_reply": isinstance(reply, str) and bool(reply.strip())}
+
+
+def parse_reviews_payload(text: str) -> List[Dict]:
+    """Normalized reviews from a listugcposts response. Raises ScraperError when the layout
+    doesn't look as expected, so a changed format yields "not captured", not wrong numbers."""
+    data = decode_payload(text)
+    records = _get(data, 2)
+    if records is None:
+        return []          # place without reviews
+    if not isinstance(records, list):
+        raise ScraperError("unexpected reviews layout")
+    out = [_review_from_record(_get(w, 0)) for w in records if isinstance(_get(w, 0), list)]
+    if records and (not out or not any(r["when"] or _epoch_seconds(r["timestamp"]) for r in out)):
+        raise ScraperError("review dates not found: layout changed?")
+    return out
 
 
 

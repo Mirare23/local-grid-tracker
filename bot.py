@@ -35,12 +35,13 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest  # noqa: E40
 from aiogram.filters import Command, CommandObject, CommandStart  # noqa: E402
 from aiogram.types import BotCommand, BufferedInputFile, Message, TelegramObject  # noqa: E402
 
-from app.engine import (new_scan_doc, now_iso, pin_error_fields, pin_result_fields,  # noqa: E402
-                        scan_target)
+from app.engine import (maybe_collect_review_metrics, new_scan_doc, now_iso,  # noqa: E402
+                        pin_error_fields, pin_result_fields, scan_target)
 from app.grid import ALLOWED_SIZES  # noqa: E402
 from app.heatmap import render_heatmap  # noqa: E402
 from app.ranking import aggregate_competitors, compute_metrics  # noqa: E402
-from app.report import render_csv, render_html_report  # noqa: E402
+from app.report import (cleanup_old_reports, render_csv, render_html_report,  # noqa: E402
+                        reports_dir, save_html_report)
 from app.scraper import (DEFAULT_ZOOM, GoogleMapsScraper, LinkResolveError, ScraperError,  # noqa: E402
                          extract_link, looks_like_gmaps_link, resolve_gmaps_link, resolve_scan_inputs)
 
@@ -216,6 +217,9 @@ async def run_scan(scan: Dict, on_progress: Optional[ProgressCb] = None) -> Dict
 
     async with GoogleMapsScraper(gl=prm["gl"], hl=prm["hl"]) as scraper:
         await asyncio.gather(*(one(scraper, p) for p in order))
+        reviews = await maybe_collect_review_metrics(scraper, scan)
+    if reviews is not None:
+        scan["review_metrics"] = reviews
     scan.update(status="done", finished_at=now_iso())
     return scan
 
@@ -238,7 +242,8 @@ def _clip(s: Optional[str], n: int = 48) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def format_summary(scan: Dict, metrics: Dict, competitors: List[Dict], elapsed_s: float) -> str:
+def format_summary(scan: Dict, metrics: Dict, competitors: List[Dict], elapsed_s: float,
+                   report_url: Optional[str] = None) -> str:
     prm = scan["params"]
     n = prm["grid_size"]
     na = lambda v, suf="": "–" if v is None else f"{v}{suf}"   # noqa: E731
@@ -267,6 +272,8 @@ def format_summary(scan: Dict, metrics: Dict, competitors: List[Dict], elapsed_s
                          f"seen {c['appearances']}× · avg #{c['avg_rank']}{rating}")
     else:
         lines.append("<i>none found</i>")
+    if report_url:
+        lines += ["", f'🔗 <b>Client report:</b> <a href="{_e(report_url)}">{_e(report_url)}</a>']
     lines.append(f"\n<i>{elapsed_s:.0f}s · scan {scan['id']}</i>")
     return "\n".join(lines)
 
@@ -415,8 +422,10 @@ async def cmd_scan(message: Message, command: CommandObject) -> None:
 
     await edit_status(f"✅ Scan finished in {elapsed:.0f}s\n{head}")
     competitors = aggregate_competitors(scan["points"], scan_target(scan["params"]))
+    report = render_html_report(scan, metrics, competitors)
+    report_url = await asyncio.to_thread(_publish_report, scan, report)
     try:
-        await message.answer(format_summary(scan, metrics, competitors, elapsed))
+        await message.answer(format_summary(scan, metrics, competitors, elapsed, report_url))
         png = await asyncio.to_thread(render_heatmap, scan, metrics)
         await message.answer_photo(
             BufferedInputFile(png, filename=_fname(scan, "png")),
@@ -424,13 +433,27 @@ async def cmd_scan(message: Message, command: CommandObject) -> None:
         await message.answer_document(
             BufferedInputFile(render_csv(scan).encode("utf-8-sig"), filename=_fname(scan, "csv")),
             caption="Per-pin ranks + top 3 competitors (CSV)")
-        report = render_html_report(scan, metrics, competitors)
         await message.answer_document(
             BufferedInputFile(report.encode("utf-8"), filename=_fname(scan, "html")),
             caption="Interactive map report (open in a browser)")
     except TelegramAPIError as e:
         log.exception("sending results for %s failed", scan["id"])
         await edit_status(f"⚠️ Scan finished but sending results failed: <i>{_e(_clip(str(e), 300))}</i>\n{head}")
+
+
+def _publish_report(scan: Dict, report: str) -> Optional[str]:
+    """Save the report to REPORTS_DIR (served by the web service at PUBLIC_BASE_URL/reports/)
+    and record the URL on the scan. None if saving fails: the file is still sent in chat."""
+    try:
+        saved = save_html_report(report, scan["params"]["business"])
+        cleanup_old_reports()
+    except OSError:
+        log.exception("saving report for scan %s failed", scan["id"])
+        return None
+    scan.update(report_file=saved["filename"], report_url=saved["url"])
+    save_scan(scan)
+    log.info("report for scan %s: %s", scan["id"], saved["url"])
+    return saved["url"]
 
 
 @router.message(Command("resolve"))
@@ -462,6 +485,7 @@ async def main() -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN is not set (add it to .env or the environment).")
+    log.info("reports saved to %s (old ones pruned: %d)", reports_dir(), cleanup_old_reports())
     allowed = parse_allowed_chat_ids(os.getenv("ALLOWED_CHAT_IDS"))
     if allowed:
         log.info("restricted to chat ids: %s", sorted(allowed))

@@ -5,11 +5,15 @@ x-app: &app
   build: .
   image: local-grid-tracker:latest
   env_file: .env
+  environment:
+    # Fixed inside the containers so web (serves /reports) and bot (writes reports) always
+    # agree with the ./reports bind mount, whatever REPORTS_DIR the .env says.
+    REPORTS_DIR: /app/reports
   # Run as the VPS user that owns ./data and ./reports (deploy.sh writes APP_UID/APP_GID to .env).
   user: "${APP_UID:-1000}:${APP_GID:-1000}"
   restart: unless-stopped
   volumes:
-    - ./reports:/app/reports
+    - ./reports:/app/reports    # saved client reports, served at PUBLIC_BASE_URL/reports/
     - ./data:/app/data          # data/scans (dashboard) + data/bot_scans (Telegram bot)
   logging:
     driver: json-file
@@ -20,12 +24,12 @@ x-app: &app
 services:
   web:
     <<: *app
-    # Bound to localhost by default: the dashboard has no login. Put a reverse proxy with auth
-    # in front of it, or set DASHBOARD_BIND=0.0.0.0 in ENV_FILE to expose it directly.
+    # Bound to localhost: the reverse proxy for check.ryugastudio.com forwards to it. The
+    # dashboard has no login, so the proxy should protect everything except /reports/.
     ports:
-      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8001}:8001"
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/', timeout=5)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3

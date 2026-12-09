@@ -155,6 +155,7 @@
         <button id="cancel" style="display:none">Stop scan</button>
         <button id="csv" disabled>Export CSV</button>
         <button id="html" disabled>HTML report</button>
+        <a id="report-link" href="#" target="_blank" rel="noopener" style="display:none;font-size:13px;font-weight:600;align-self:center">Open client report ↗</a>
       </div>
     </div>
     <div class="scaninfo" id="scaninfo">No scan loaded — configure a grid and press <b>Run grid scan</b>.</div>
@@ -396,6 +397,10 @@ function renderScan(s){
   $("k-prog").textContent = `${m.pins_done + m.pins_error}/${m.pins_total}`;
   $("k-progsub").textContent = m.pins_error ? `${m.pins_error} errors` : `found in ${m.pins_found}`;
   $("csv").disabled = $("html").disabled = false;
+  // Public link to the saved report (PUBLIC_BASE_URL/reports/...), set when the scan finishes.
+  const rl = $("report-link"), url = s.report_url && /^https?:\/\//.test(s.report_url) ? s.report_url : "";
+  rl.style.display = url ? "" : "none";
+  if (url) { rl.href = url; rl.title = url; }
   $("cancel").style.display = s.status === "running" ? "" : "none";
   $("run").disabled = s.status === "running";
   $("scaninfo").textContent = `${prm.business}${prm.target && prm.target !== prm.business ? " (exact place)" : ""} · “${prm.keyword}”${prm.query_sent && prm.query_sent !== prm.keyword ? ` (sent as “${prm.query_sent}”)` : ""} · ${prm.grid_size}×${prm.grid_size} · ${prm.spacing_km} km · z${prm.zoom} · gl=${prm.gl || "?"} · ${s.status}${s.error ? " — " + s.error : ""}`;

@@ -31,7 +31,7 @@ pip install -r requirements.txt
 python cli_test.py --keyword "coffee shop" --lat -6.2088 --lng 106.8456 --zoom 15
 
 # 2) dashboard
-uvicorn app.main:app --port 8001      # open http://localhost:8001
+uvicorn app.main:app --port 8000      # open http://localhost:8000
 
 # tests
 python -m pytest -q
@@ -57,16 +57,16 @@ Rules for `POST /api/scan` (`resolve_scan_inputs()`, which the bot uses too):
 
 ```bash
 # resolve a link
-curl -s -X POST localhost:8001/api/resolve-link -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8000/api/resolve-link -H 'Content-Type: application/json' \
   -d '{"url":"https://maps.app.goo.gl/YOUR_LINK"}'
 # scan from a business link, centred on that business
-curl -s -X POST localhost:8001/api/scan -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8000/api/scan -H 'Content-Type: application/json' \
   -d '{"business_link":"https://maps.app.goo.gl/YOUR_LINK","keyword":"coffee shop","grid_size":"5x5","spacing_km":1}'
 # the same business, but with the grid centred on a second link
-curl -s -X POST localhost:8001/api/scan -H 'Content-Type: application/json' \
+curl -s -X POST localhost:8000/api/scan -H 'Content-Type: application/json' \
   -d '{"business_link":"https://maps.app.goo.gl/YOUR_LINK","center_link":"https://maps.app.goo.gl/OTHER","keyword":"coffee shop"}'
 # poll the scan using the returned id
-curl -s localhost:8001/api/scans/<id> | python -m json.tool | head -40
+curl -s localhost:8000/api/scans/<id> | python -m json.tool | head -40
 ```
 
 `POST /api/scans` (the dashboard's route) and `POST /api/scan` are the same endpoint. Both accept either field name: `business`/`business_name`, `lat`/`center_lat`, `lng`/`center_lng` and `distance_km`/`spacing_km`.
@@ -91,11 +91,19 @@ The bot edits one status message as pins finish. When the scan completes it send
 - a heatmap PNG with north at the top and the center pin outlined
 - the CSV export and the interactive HTML report as documents
 
-All files are built in memory, so nothing is written to temp files. Each finished scan is saved as JSON in `data/bot_scans/`. It is not saved to `data/scans/`, because the dashboard process marks unfinished scans in that folder as interrupted when it starts. Only `BOT_MAX_PARALLEL_SCANS` scans run at once (default 1), and further `/scan` requests wait in a queue. `BOT_ZOOM` sets the zoom for each pin (default 15).
+The summary message also links the saved client report (see [Client reports](#client-reports)). Each finished scan is saved as JSON in `data/bot_scans/`. It is not saved to `data/scans/`, because the dashboard process marks unfinished scans in that folder as interrupted when it starts. Only `BOT_MAX_PARALLEL_SCANS` scans run at once (default 1), and further `/scan` requests wait in a queue. `BOT_ZOOM` sets the zoom for each pin (default 15).
+
+## Client reports
+
+Every finished scan (dashboard or `/scan`) saves its HTML report to `REPORTS_DIR` as `<venue-slug>_<10 random hex>.html`. The web service serves that folder at `/reports/`, so the link is `PUBLIC_BASE_URL/reports/<file>.html`, e.g. `https://check.ryugastudio.com/reports/warung-bu-mi_3f9a1c2e7b.html`. The dashboard shows it as "Open client report", and the Telegram summary includes it. Clients open a normal web page, with no file download on iPhone Safari.
+
+- The random part makes the URLs hard to guess, and `/reports/` has no directory listing. Anyone with a link can open that report.
+- Reports older than 30 days are deleted at startup and after each scan.
+- In Docker, both services write to `/app/reports`, bind-mounted from `./reports` on the VPS.
 
 ## Deploy (Docker Compose on a VPS)
 
-`docker-compose.yml` runs two services from one image: `web`, the dashboard on `127.0.0.1:8001`, and `bot`, the Telegram bot. `./data` and `./reports` are bind-mounted, so scans survive rebuilds.
+`docker-compose.yml` runs two services from one image: `web`, the dashboard on `127.0.0.1:8000`, and `bot`, the Telegram bot. `./data` and `./reports` are bind-mounted, so scans survive rebuilds.
 
 Every push to `main` runs [.github/workflows/deploy.yml](.github/workflows/deploy.yml). You can also start it by hand from the Actions tab. It SSHes into the VPS and pipes in [scripts/deploy.sh](scripts/deploy.sh), which:
 1. syncs `~/local-grid-tracker` to `origin/main`
@@ -103,7 +111,7 @@ Every push to `main` runs [.github/workflows/deploy.yml](.github/workflows/deplo
 3. runs `docker compose up -d --build --remove-orphans`
 4. prints `ps` and the last 20 log lines, and fails the job if any service isn't running
 
-The VPS needs `git`, Docker with the compose plugin, and a deploy user in the `docker` group.
+The VPS needs `git`, Docker with the compose plugin, and a deploy user in the `docker` group. A reverse proxy (Nginx, Caddy, …) terminates HTTPS for `check.ryugastudio.com` and forwards to `127.0.0.1:8000`. The dashboard has no login, so the proxy should require auth for everything except `/reports/`, which clients must reach without logging in.
 
 Secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (private key), `ENV_FILE` (full `.env` contents). Optional: `VPS_PORT`, `VPS_KNOWN_HOSTS`.
 
@@ -117,8 +125,13 @@ Secrets: `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (private key), `ENV_FILE` (full `
 | `SCAN_CONCURRENCY` | `3` | pins requested at the same time (`asyncio.Semaphore`) |
 | `DELAY_MIN` / `DELAY_MAX` | `0.8` / `1.8` | random jitter in seconds before each request |
 | `SCAN_RETRIES` | `2` | retries with exponential backoff (~2 s, ~4 s) on 429, block, network error or empty payload |
+| `PUBLIC_BASE_URL` | `https://check.ryugastudio.com` | base of report links (`…/reports/<file>.html`); set `http://localhost:8000` locally |
+| `REPORTS_DIR` | `./reports` (`/app/reports` in Docker) | where finished reports are saved and served from |
+| `FETCH_REVIEWS` | `0` | `1` reads review velocity / owner reply rate for the target + top 3 competitors |
+| `SERPER_API_KEY` | *(unset)* | Serper.dev key used as the review source (Google's own review RPC answers 403) |
+| `REVIEW_SAMPLE` / `REVIEW_COMPETITORS` | `20` / `3` | newest reviews read per venue / competitors besides the target (4 venues max) |
 
-Example: `PROXY_URL=socks5h://127.0.0.1:1080 GOOGLE_GL=us uvicorn app.main:app --port 8001`
+Example: `PROXY_URL=socks5h://127.0.0.1:1080 GOOGLE_GL=us uvicorn app.main:app --port 8000`
 
 ## How it works
 
